@@ -63,4 +63,4 @@ def translate(request: TranslateRequest):
             status_code=500,
             detail=f"Translation failed: {str(error)}"
         )
-
+        
