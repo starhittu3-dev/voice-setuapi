@@ -1,13 +1,14 @@
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from deep_translator import GoogleTranslator
+import requests
+import html
 
 app = FastAPI(
     title="Voice Setu API",
     description="AI Voice Translation API",
     version="1.1.0"
 )
-
 
 class TranslateRequest(BaseModel):
     text: str
@@ -42,25 +43,59 @@ def translate(request: TranslateRequest):
         )
 
     try:
-        translator = GoogleTranslator(
-            source=request.source_lang,
-            target=request.target_lang
+        url = "https://api.mymemory.translated.net/get"
+
+        response = requests.get(
+            url,
+            params={
+                "q": request.text,
+                "langpair": (
+                    f"{request.source_lang}|{request.target_lang}"
+                )
+            },
+            timeout=20
         )
 
-        translated_text = translator.translate(request.text)
+        response.raise_for_status()
+        data = response.json()
+
+        if data.get("responseStatus") != 200:
+            raise HTTPException(
+                status_code=503,
+                detail="Translation service unavailable"
+            )
+
+        translated_text = data.get(
+            "responseData", {}
+        ).get("translatedText", "")
+
+        if not translated_text:
+            raise HTTPException(
+                status_code=503,
+                detail="Translation not received"
+            )
 
         return {
             "status": "success",
             "app": "Voice Setu",
             "original_text": request.text,
-            "translated_text": translated_text,
+            "translated_text": html.unescape(translated_text),
             "source_language": request.source_lang,
             "target_language": request.target_lang
         }
 
-    except Exception as error:
+    except HTTPException:
+        raise
+
+    except requests.RequestException:
+        raise HTTPException(
+            status_code=503,
+            detail="Translation server is temporarily unavailable"
+        )
+
+    except Exception:
         raise HTTPException(
             status_code=500,
-            detail=f"Translation failed: {str(error)}"
+            detail="Something went wrong"
         )
         
