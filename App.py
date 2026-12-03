@@ -1,7 +1,4 @@
-
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-import requests
+requests
 import html
 
 app = FastAPI(
@@ -98,4 +95,4 @@ def translate(request: TranslateRequest):
             status_code=500,
             detail="Something went wrong"
         )
-        
+
