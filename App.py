@@ -1,4 +1,3 @@
-
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from deep_translator import GoogleTranslator
@@ -106,4 +105,4 @@ def translate(request: TranslateRequest):
             status_code=503,
             detail=f"Translation temporarily unavailable: {str(e)}"
         )
-        
+
