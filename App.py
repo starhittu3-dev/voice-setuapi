@@ -1,16 +1,56 @@
-requests
-import html
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from deep_translator import GoogleTranslator
+from functools import lru_cache
+import time
+import threading
 
 app = FastAPI(
     title="Voice Setu API",
     description="AI Voice Translation API",
-    version="1.1.0"
+    version="2.0.0"
 )
 
 class TranslateRequest(BaseModel):
     text: str
-    source_lang: str = "hi"
-    target_lang: str = "en"
+    source_language: str = "auto"
+    target_language: str = "en"
+
+
+# Request control
+request_lock = threading.Lock()
+last_request_time = 0
+
+
+@lru_cache(maxsize=1000)
+def translate_text(text, source, target):
+    global last_request_time
+
+    for attempt in range(3):
+        try:
+            with request_lock:
+                wait = 1.2 - (time.time() - last_request_time)
+                if wait > 0:
+                    time.sleep(wait)
+
+                last_request_time = time.time()
+
+                result = GoogleTranslator(
+                    source=source,
+                    target=target
+                ).translate(text)
+
+            if not result:
+                raise Exception("Empty translation")
+
+            return result
+
+        except Exception:
+            if attempt == 2:
+                raise
+
+            time.sleep(2 ** (attempt + 1))
 
 
 @app.get("/")
@@ -18,7 +58,7 @@ def home():
     return {
         "app": "Voice Setu",
         "status": "running",
-        "message": "Welcome to Voice Setu API"
+        "version": "2.0.0"
     }
 
 
@@ -26,7 +66,7 @@ def home():
 def health():
     return {
         "status": "healthy",
-        "api": "Voice Setu"
+        "app": "Voice Setu"
     }
 
 
@@ -39,60 +79,31 @@ def translate(request: TranslateRequest):
             detail="Text cannot be empty"
         )
 
-    try:
-        url = "https://api.mymemory.translated.net/get"
-
-        response = requests.get(
-            url,
-            params={
-                "q": request.text,
-                "langpair": (
-                    f"{request.source_lang}|{request.target_lang}"
-                )
-            },
-            timeout=20
+    if len(request.text) > 5000:
+        raise HTTPException(
+            status_code=400,
+            detail="Text is too long. Maximum 5000 characters."
         )
 
-        response.raise_for_status()
-        data = response.json()
-
-        if data.get("responseStatus") != 200:
-            raise HTTPException(
-                status_code=503,
-                detail="Translation service unavailable"
-            )
-
-        translated_text = data.get(
-            "responseData", {}
-        ).get("translatedText", "")
-
-        if not translated_text:
-            raise HTTPException(
-                status_code=503,
-                detail="Translation not received"
-            )
+    try:
+        result = translate_text(
+            request.text,
+            request.source_language,
+            request.target_language
+        )
 
         return {
-            "status": "success",
+            "success": True,
             "app": "Voice Setu",
             "original_text": request.text,
-            "translated_text": html.unescape(translated_text),
-            "source_language": request.source_lang,
-            "target_language": request.target_lang
+            "translated_text": result,
+            "source_language": request.source_language,
+            "target_language": request.target_language
         }
 
-    except HTTPException:
-        raise
-
-    except requests.RequestException:
+    except Exception as e:
         raise HTTPException(
             status_code=503,
-            detail="Translation server is temporarily unavailable"
+            detail=f"Translation temporarily unavailable: {str(e)}"
         )
-
-    except Exception:
-        raise HTTPException(
-            status_code=500,
-            detail="Something went wrong"
-        )
-
+        
