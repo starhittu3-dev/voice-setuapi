@@ -1,3 +1,5 @@
+
+import os
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from google import genai
@@ -14,79 +16,53 @@ class TranslateRequest(BaseModel):
     target_language: str = "en"
 
 
-# Request control
-request_lock = threading.Lock()
-last_request_time = 0
-
-
-@lru_cache(maxsize=1000)
-def translate_text(text, source, target):
-    global last_request_time
-
-    for attempt in range(3):
-        try:
-            with request_lock:
-                wait = 1.2 - (time.time() - last_request_time)
-                if wait > 0:
-                    time.sleep(wait)
-
-                last_request_time = time.time()
-
-                result = GoogleTranslator(
-                    source=source,
-                    target=target
-                ).translate(text)
-
-            if not result:
-                raise Exception("Empty translation")
-
-            return result
-
-        except Exception:
-            if attempt == 2:
-                raise
-
-            time.sleep(2 ** (attempt + 1))
-
-
 @app.get("/")
 def home():
     return {
         "app": "Voice Setu",
         "status": "running",
-        "version": "2.0.0"
+        "engine": "Gemini AI"
     }
 
 
 @app.get("/health")
 def health():
-    return {
-        "status": "healthy",
-        "app": "Voice Setu"
-    }
+    return {"status": "healthy"}
 
 
 @app.post("/api/translate")
 def translate(request: TranslateRequest):
-
     if not request.text.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Text cannot be empty"
-        )
+        raise HTTPException(400, "Text cannot be empty")
 
     if len(request.text) > 5000:
-        raise HTTPException(
-            status_code=400,
-            detail="Text is too long. Maximum 5000 characters."
-        )
+        raise HTTPException(400, "Text too long")
+
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(503, "Gemini API key missing")
+
+    prompt = f"""
+Translate this text.
+Source language: {request.source_language}
+Target language: {request.target_language}
+Return only translated text.
+
+Text: {request.text}
+"""
 
     try:
-        result = translate_text(
-            request.text,
-            request.source_language,
-            request.target_language
+        client = genai.Client(api_key=api_key)
+
+        response = client.models.generate_content(
+            model="gemini-3.8-flash",
+            contents=prompt
         )
+
+        result = (response.text or "").strip()
+
+        if not result:
+            raise HTTPException(502, "Empty translation")
 
         return {
             "success": True,
@@ -94,12 +70,17 @@ def translate(request: TranslateRequest):
             "original_text": request.text,
             "translated_text": result,
             "source_language": request.source_language,
-            "target_language": request.target_language
+            "target_language": request.target_language,
+            "engine": "Gemini AI"
         }
 
+    except HTTPException:
+        raise
+
     except Exception as e:
+        print("Gemini Error:", str(e))
         raise HTTPException(
-            status_code=503,
-            detail=f"Translation temporarily unavailable: {str(e)}"
+            502,
+            "Gemini translation failed. Check API key or quota."
         )
         
