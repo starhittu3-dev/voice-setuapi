@@ -1,9 +1,8 @@
+import os
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from deep_translator import GoogleTranslator
-from functools import lru_cache
-import time
-import threading
+from google import genai
 
 app = FastAPI(
     title="Voice Setu API",
@@ -105,4 +104,3 @@ def translate(request: TranslateRequest):
             status_code=503,
             detail=f"Translation temporarily unavailable: {str(e)}"
         )
-
