@@ -1,12 +1,12 @@
 
 import os
-from fastapi import FastAPI, HTTPException
+from  import FastAPI, HTTPException
 from pydantic import BaseModel
 from google import genai
 
 app = FastAPI(
     title="Voice Setu API",
-    description="AI Voice Translation API",
+    description="fastapiAI Voice Translation API",
     version="2.0.0"
 )
 
