@@ -1,9 +1,5 @@
-
 import os
-from  Python
-
-import os
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import fastapi, HTTPException, UploadFile, File
 from pydantic import BaseModel
 from google import genai
 from google.genai.types import Part
