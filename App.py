@@ -1,6 +1,6 @@
 
 import os
-from  import FastAPI, HTTPException
+from  import fast api, HTTPException
 from pydantic import BaseModel
 from google import genai
 
