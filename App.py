@@ -1,25 +1,31 @@
+
 import os
+import base64
+import mimetypes
 
 from fastapi import FastAPI, HTTPException, UploadFile, File
-from fastapi.responses import Response
 from pydantic import BaseModel
 from google import genai
 from google.genai import types
 
 
+# ==============================
+# VOICE SETU API
+# ==============================
+
 app = FastAPI(
     title="Voice Setu API",
     description="AI Voice Translation API",
-    version="3.1.0"
+    version="3.0.0"
 )
 
-
-TEXT_MODEL = "gemini-3.8-flash"
-AUDIO_MODEL = "gemini-3.8-flash"
+MODEL = "gemini-3.8-flash"
 TTS_MODEL = "gemini-3.8-flash-tts"
 
 
-# Request Models
+# ==============================
+# REQUEST MODEL
+# ==============================
 
 class TranslateRequest(BaseModel):
     text: str
@@ -32,7 +38,27 @@ class VoiceRequest(BaseModel):
     voice_name: str = "Kore"
 
 
-# Home API
+# ==============================
+# GEMINI CLIENT
+# ==============================
+
+def get_client():
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini API key missing"
+        )
+
+    return genai.Client(
+        api_key=api_key
+    )
+
+
+# ==============================
+# HOME
+# ==============================
 
 @app.get("/")
 def home():
@@ -40,70 +66,74 @@ def home():
         "app": "Voice Setu",
         "status": "running",
         "engine": "Gemini AI",
-        "version": "3.1.0"
+        "version": "3.0.0"
     }
 
 
-# Health API
+# ==============================
+# HEALTH
+# ==============================
 
 @app.get("/health")
 def health():
     return {
         "status": "healthy",
-        "message": "Voice Setu API is running"
+        "app": "Voice Setu"
     }
 
 
-# Text Translation API
+# ==============================
+# TEXT TRANSLATION
+# ==============================
 
 @app.post("/api/translate")
 def translate(request: TranslateRequest):
 
     if not request.text.strip():
-        raise HTTPException(400, "Text cannot be empty")
+        raise HTTPException(
+            status_code=400,
+            detail="Text cannot be empty"
+        )
 
     if len(request.text) > 5000:
-        raise HTTPException(400, "Text too long")
+        raise HTTPException(
+            status_code=400,
+            detail="Text too long. Maximum 5000 characters."
+        )
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    try:
+        client = get_client()
 
-    if not api_key:
-        raise HTTPException(503, "Gemini API key missing")
-
-    prompt = f"""
-Translate this text accurately.
+        prompt = f"""
+Translate the following text accurately.
 
 Source language: {request.source_language}
 Target language: {request.target_language}
 
-Return only translated text.
+Return only the translated text.
 
-Text: {request.text}
+Text:
+{request.text}
 """
 
-    try:
-        client = genai.Client(
-    api_key=api_key,
-    http_options=types.HttpOptions(
-        api_version="v1beta"
-    )
-        )
-
         response = client.models.generate_content(
-            model=TEXT_MODEL,
+            model=MODEL,
             contents=prompt
         )
 
-        result = (response.text or "").strip()
+        translated_text = response.text
 
-        if not result:
-            raise HTTPException(502, "Empty translation")
+        if not translated_text:
+            raise HTTPException(
+                status_code=502,
+                detail="Translation returned empty response"
+            )
 
         return {
             "success": True,
             "app": "Voice Setu",
             "original_text": request.text,
-            "translated_text": result,
+            "translated_text": translated_text.strip(),
             "source_language": request.source_language,
             "target_language": request.target_language,
             "engine": "Gemini AI"
@@ -113,14 +143,15 @@ Text: {request.text}
         raise
 
     except Exception as e:
-        print("Translation Error:", str(e))
         raise HTTPException(
-            502,
-            "Gemini translation failed. Check API key or quota."
+            status_code=502,
+            detail=f"Translation failed: {str(e)}"
         )
 
 
-# Audio Translation API
+# ==============================
+# AUDIO TRANSLATION
+# ==============================
 
 @app.post("/api/audio/translate")
 async def translate_audio(
@@ -129,64 +160,73 @@ async def translate_audio(
     target_language: str = "en"
 ):
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    if not file.filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio file is required"
+        )
 
-    if not api_key:
-        raise HTTPException(503, "Gemini API key missing")
+    audio_data = await file.read()
 
-    if not file.content_type or not file.content_type.startswith("audio/"):
-        raise HTTPException(400, "Please upload an audio file")
+    if not audio_data:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio file is empty"
+        )
+
+    if len(audio_data) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="Audio file must be under 15 MB"
+        )
 
     try:
-        audio_data = await file.read()
+        client = get_client()
 
-        if not audio_data:
-            raise HTTPException(400, "Audio file is empty")
+        mime_type = (
+            file.content_type
+            or mimetypes.guess_type(file.filename)[0]
+            or "application/octet-stream"
+        )
 
-        if len(audio_data) > 15 * 1024 * 1024:
-            raise HTTPException(
-                413,
-                "Audio file must be under 15 MB"
-            )
+        audio_part = types.Part.from_bytes(
+            data=audio_data,
+            mime_type=mime_type
+        )
 
         prompt = f"""
 Listen to the uploaded audio carefully.
 
-1. Transcribe the spoken words accurately.
-2. Translate the transcript into {target_language}.
-3. Keep the original meaning unchanged.
-4. Do not invent missing words.
+First, identify and transcribe the spoken words.
+
+Then translate the transcription.
 
 Source language: {source_language}
 Target language: {target_language}
 
-Return in this format:
+Return the result in this format:
 
 TRANSCRIPT:
-Original spoken words
+[Original spoken words]
 
 TRANSLATION:
-Translated words
+[Translated words]
 """
 
-        client = genai.Client(api_key=api_key)
-
-        audio_part = types.Part.from_bytes(
-            data=audio_data,
-            mime_type=file.content_type
-        )
-
         response = client.models.generate_content(
-            model=AUDIO_MODEL,
-            contents=[prompt, audio_part]
+            model=MODEL,
+            contents=[
+                prompt,
+                audio_part
+            ]
         )
 
-        result = (response.text or "").strip()
+        result = response.text
 
         if not result:
             raise HTTPException(
-                502,
-                "Audio processing failed"
+                status_code=502,
+                detail="Audio translation returned empty response"
             )
 
         return {
@@ -195,7 +235,7 @@ Translated words
             "filename": file.filename,
             "source_language": source_language,
             "target_language": target_language,
-            "audio_translation": result,
+            "transcription": result.strip(),
             "engine": "Gemini AI"
         }
 
@@ -203,34 +243,33 @@ Translated words
         raise
 
     except Exception as e:
-        print("Audio Error:", str(e))
         raise HTTPException(
-            502,
-            "Audio translation failed. Check API key, quota or audio format."
+            status_code=502,
+            detail=f"Audio translation failed: {str(e)}"
         )
 
-    finally:
-        await file.close()
 
-
-# AI Voice Generation API
+# ==============================
+# VOICE GENERATION
+# ==============================
 
 @app.post("/api/voice/generate")
 def generate_voice(request: VoiceRequest):
 
     if not request.text.strip():
-        raise HTTPException(400, "Text cannot be empty")
+        raise HTTPException(
+            status_code=400,
+            detail="Text cannot be empty"
+        )
 
     if len(request.text) > 5000:
-        raise HTTPException(400, "Text too long")
-
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    if not api_key:
-        raise HTTPException(503, "Gemini API key missing")
+        raise HTTPException(
+            status_code=400,
+            detail="Text too long. Maximum 5000 characters."
+        )
 
     try:
-        client = genai.Client(api_key=api_key)
+        client = get_client()
 
         response = client.models.generate_content(
             model=TTS_MODEL,
@@ -247,36 +286,45 @@ def generate_voice(request: VoiceRequest):
             )
         )
 
-        for candidate in response.candidates or []:
+        audio_data = None
 
+        for candidate in response.candidates or []:
             if not candidate.content:
                 continue
 
             for part in candidate.content.parts or []:
-
                 if part.inline_data and part.inline_data.data:
+                    audio_data = part.inline_data.data
+                    break
 
-                    return Response(
-                        content=part.inline_data.data,
-                        media_type="audio/wav",
-                        headers={
-                            "Content-Disposition":
-                            'attachment; filename="voice_setu.wav"'
-                        }
-                    )
+            if audio_data:
+                break
 
-        raise HTTPException(
-            502,
-            "No audio was generated"
-        )
+        if not audio_data:
+            raise HTTPException(
+                status_code=502,
+                detail="No audio generated"
+            )
+
+        encoded_audio = base64.b64encode(
+            audio_data
+        ).decode("utf-8")
+
+        return {
+            "success": True,
+            "app": "Voice Setu",
+            "audio_base64": encoded_audio,
+            "audio_format": "wav",
+            "voice_name": request.voice_name,
+            "engine": "Gemini AI"
+        }
 
     except HTTPException:
         raise
 
     except Exception as e:
-        print("Voice Generation Error:", str(e))
         raise HTTPException(
-            502,
-            "Voice generation failed. Check model access, API key or quota."
+            status_code=502,
+            detail=f"Voice generation failed: {str(e)}"
         )
         
