@@ -1,21 +1,25 @@
-
 import os
+
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import Response
 from pydantic import BaseModel
 from google import genai
 from google.genai import types
-from google.genai.types import Part
+
 
 app = FastAPI(
     title="Voice Setu API",
     description="AI Voice Translation API",
-    version="3.0.0"
+    version="3.1.0"
 )
 
-MODEL = "gemini-3.8-flash"
+
+TEXT_MODEL = "gemini-3.8-flash"
+AUDIO_MODEL = "gemini-3.8-flash"
 TTS_MODEL = "gemini-3.8-flash-tts"
 
+
+# Request Models
 
 class TranslateRequest(BaseModel):
     text: str
@@ -28,26 +32,29 @@ class VoiceRequest(BaseModel):
     voice_name: str = "Kore"
 
 
-def get_client():
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise HTTPException(503, "Gemini API key missing")
-    return genai.Client(api_key=api_key)
-
+# Home API
 
 @app.get("/")
 def home():
     return {
         "app": "Voice Setu",
         "status": "running",
-        "engine": "Gemini AI"
+        "engine": "Gemini AI",
+        "version": "3.1.0"
     }
 
 
+# Health API
+
 @app.get("/health")
 def health():
-    return {"status": "healthy"}
+    return {
+        "status": "healthy",
+        "message": "Voice Setu API is running"
+    }
 
+
+# Text Translation API
 
 @app.post("/api/translate")
 def translate(request: TranslateRequest):
@@ -58,10 +65,12 @@ def translate(request: TranslateRequest):
     if len(request.text) > 5000:
         raise HTTPException(400, "Text too long")
 
-    try:
-        client = get_client()
+    api_key = os.getenv("GEMINI_API_KEY")
 
-        prompt = f"""
+    if not api_key:
+        raise HTTPException(503, "Gemini API key missing")
+
+    prompt = f"""
 Translate this text accurately.
 
 Source language: {request.source_language}
@@ -72,8 +81,11 @@ Return only translated text.
 Text: {request.text}
 """
 
+    try:
+        client = genai.Client(api_key=api_key)
+
         response = client.models.generate_content(
-            model=MODEL,
+            model=TEXT_MODEL,
             contents=prompt
         )
 
@@ -94,10 +106,16 @@ Text: {request.text}
 
     except HTTPException:
         raise
+
     except Exception as e:
         print("Translation Error:", str(e))
-        raise HTTPException(502, "Gemini translation failed")
+        raise HTTPException(
+            502,
+            "Gemini translation failed. Check API key or quota."
+        )
 
+
+# Audio Translation API
 
 @app.post("/api/audio/translate")
 async def translate_audio(
@@ -106,19 +124,25 @@ async def translate_audio(
     target_language: str = "en"
 ):
 
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise HTTPException(503, "Gemini API key missing")
+
+    if not file.content_type or not file.content_type.startswith("audio/"):
+        raise HTTPException(400, "Please upload an audio file")
+
     try:
-        client = get_client()
-
-        if not file.content_type or not file.content_type.startswith("audio/"):
-            raise HTTPException(400, "Please upload an audio file")
-
         audio_data = await file.read()
 
         if not audio_data:
             raise HTTPException(400, "Audio file is empty")
 
         if len(audio_data) > 15 * 1024 * 1024:
-            raise HTTPException(413, "Audio file must be under 15 MB")
+            raise HTTPException(
+                413,
+                "Audio file must be under 15 MB"
+            )
 
         prompt = f"""
 Listen to the uploaded audio carefully.
@@ -126,11 +150,12 @@ Listen to the uploaded audio carefully.
 1. Transcribe the spoken words accurately.
 2. Translate the transcript into {target_language}.
 3. Keep the original meaning unchanged.
+4. Do not invent missing words.
 
 Source language: {source_language}
 Target language: {target_language}
 
-Return:
+Return in this format:
 
 TRANSCRIPT:
 Original spoken words
@@ -139,20 +164,25 @@ TRANSLATION:
 Translated words
 """
 
-        audio_part = Part.from_bytes(
+        client = genai.Client(api_key=api_key)
+
+        audio_part = types.Part.from_bytes(
             data=audio_data,
             mime_type=file.content_type
         )
 
         response = client.models.generate_content(
-            model=MODEL,
+            model=AUDIO_MODEL,
             contents=[prompt, audio_part]
         )
 
         result = (response.text or "").strip()
 
         if not result:
-            raise HTTPException(502, "Audio processing failed")
+            raise HTTPException(
+                502,
+                "Audio processing failed"
+            )
 
         return {
             "success": True,
@@ -166,12 +196,19 @@ Translated words
 
     except HTTPException:
         raise
+
     except Exception as e:
         print("Audio Error:", str(e))
-        raise HTTPException(502, "Audio translation failed")
+        raise HTTPException(
+            502,
+            "Audio translation failed. Check API key, quota or audio format."
+        )
+
     finally:
         await file.close()
 
+
+# AI Voice Generation API
 
 @app.post("/api/voice/generate")
 def generate_voice(request: VoiceRequest):
@@ -182,17 +219,17 @@ def generate_voice(request: VoiceRequest):
     if len(request.text) > 5000:
         raise HTTPException(400, "Text too long")
 
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise HTTPException(503, "Gemini API key missing")
+
     try:
-        client = get_client()
+        client = genai.Client(api_key=api_key)
 
         response = client.models.generate_content(
             model=TTS_MODEL,
-            contents=[{
-                "role": "user",
-                "parts": [{
-                    "text": request.text
-                }]
-            }],
+            contents=request.text,
             config=types.GenerateContentConfig(
                 response_modalities=["AUDIO"],
                 speech_config=types.SpeechConfig(
@@ -205,30 +242,32 @@ def generate_voice(request: VoiceRequest):
             )
         )
 
-        audio_data = None
-
         for candidate in response.candidates or []:
+
+            if not candidate.content:
+                continue
+
             for part in candidate.content.parts or []:
+
                 if part.inline_data and part.inline_data.data:
-                    audio_data = part.inline_data.data
-                    break
-            if audio_data:
-                break
 
-        if not audio_data:
-            raise HTTPException(502, "Audio generation failed")
+                    return Response(
+                        content=part.inline_data.data,
+                        media_type="audio/wav",
+                        headers={
+                            "Content-Disposition":
+                            'attachment; filename="voice_setu.wav"'
+                        }
+                    )
 
-        return Response(
-            content=audio_data,
-            media_type="audio/wav",
-            headers={
-                "Content-Disposition":
-                'attachment; filename="voice_setu.wav"'
-            }
+        raise HTTPException(
+            502,
+            "No audio was generated"
         )
 
     except HTTPException:
         raise
+
     except Exception as e:
         print("Voice Generation Error:", str(e))
         raise HTTPException(
