@@ -9,23 +9,23 @@ from google import genai
 from google.genai import types
 
 
-# ==============================
+# ==================================
 # VOICE SETU API
-# ==============================
+# ==================================
 
 app = FastAPI(
     title="Voice Setu API",
     description="AI Voice Translation API",
-    version="3.0.0"
+    version="3.1.0"
 )
 
 MODEL = "gemini-3.8-flash"
 TTS_MODEL = "gemini-3.8-flash-tts"
 
 
-# ==============================
-# REQUEST MODEL
-# ==============================
+# ==================================
+# REQUEST MODELS
+# ==================================
 
 class TranslateRequest(BaseModel):
     text: str
@@ -38,11 +38,12 @@ class VoiceRequest(BaseModel):
     voice_name: str = "Kore"
 
 
-# ==============================
+# ==================================
 # GEMINI CLIENT
-# ==============================
+# ==================================
 
 def get_client():
+
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key:
@@ -52,39 +53,42 @@ def get_client():
         )
 
     return genai.Client(
-        api_key=api_key
+        api_key=api_key,
+        http_options={"api_version": "v1beta"}
     )
 
 
-# ==============================
+# ==================================
 # HOME
-# ==============================
+# ==================================
 
 @app.get("/")
 def home():
+
     return {
         "app": "Voice Setu",
         "status": "running",
         "engine": "Gemini AI",
-        "version": "3.0.0"
+        "version": "3.1.0"
     }
 
 
-# ==============================
+# ==================================
 # HEALTH
-# ==============================
+# ==================================
 
 @app.get("/health")
 def health():
+
     return {
         "status": "healthy",
         "app": "Voice Setu"
     }
 
 
-# ==============================
+# ==================================
 # TEXT TRANSLATION
-# ==============================
+# ==================================
 
 @app.post("/api/translate")
 def translate(request: TranslateRequest):
@@ -98,19 +102,20 @@ def translate(request: TranslateRequest):
     if len(request.text) > 5000:
         raise HTTPException(
             status_code=400,
-            detail="Text too long. Maximum 5000 characters."
+            detail="Text too long"
         )
 
     try:
+
         client = get_client()
 
         prompt = f"""
-Translate the following text accurately.
+Translate this text accurately.
 
 Source language: {request.source_language}
 Target language: {request.target_language}
 
-Return only the translated text.
+Return only translated text.
 
 Text:
 {request.text}
@@ -121,19 +126,17 @@ Text:
             contents=prompt
         )
 
-        translated_text = response.text
-
-        if not translated_text:
+        if not response.text:
             raise HTTPException(
                 status_code=502,
-                detail="Translation returned empty response"
+                detail="Empty translation response"
             )
 
         return {
             "success": True,
             "app": "Voice Setu",
             "original_text": request.text,
-            "translated_text": translated_text.strip(),
+            "translated_text": response.text.strip(),
             "source_language": request.source_language,
             "target_language": request.target_language,
             "engine": "Gemini AI"
@@ -149,9 +152,9 @@ Text:
         )
 
 
-# ==============================
+# ==================================
 # AUDIO TRANSLATION
-# ==============================
+# ==================================
 
 @app.post("/api/audio/translate")
 async def translate_audio(
@@ -163,7 +166,7 @@ async def translate_audio(
     if not file.filename:
         raise HTTPException(
             status_code=400,
-            detail="Audio file is required"
+            detail="Audio file required"
         )
 
     audio_data = await file.read()
@@ -177,16 +180,17 @@ async def translate_audio(
     if len(audio_data) > 15 * 1024 * 1024:
         raise HTTPException(
             status_code=413,
-            detail="Audio file must be under 15 MB"
+            detail="Audio must be under 15 MB"
         )
 
     try:
+
         client = get_client()
 
         mime_type = (
             file.content_type
             or mimetypes.guess_type(file.filename)[0]
-            or "application/octet-stream"
+            or "audio/mpeg"
         )
 
         audio_part = types.Part.from_bytes(
@@ -195,22 +199,21 @@ async def translate_audio(
         )
 
         prompt = f"""
-Listen to the uploaded audio carefully.
+Listen to the audio carefully.
 
-First, identify and transcribe the spoken words.
-
-Then translate the transcription.
+Transcribe the spoken words first.
+Then translate them.
 
 Source language: {source_language}
 Target language: {target_language}
 
-Return the result in this format:
+Return:
 
 TRANSCRIPT:
-[Original spoken words]
+Original spoken words
 
 TRANSLATION:
-[Translated words]
+Translated words
 """
 
         response = client.models.generate_content(
@@ -221,9 +224,7 @@ TRANSLATION:
             ]
         )
 
-        result = response.text
-
-        if not result:
+        if not response.text:
             raise HTTPException(
                 status_code=502,
                 detail="Audio translation returned empty response"
@@ -235,7 +236,7 @@ TRANSLATION:
             "filename": file.filename,
             "source_language": source_language,
             "target_language": target_language,
-            "transcription": result.strip(),
+            "transcription": response.text.strip(),
             "engine": "Gemini AI"
         }
 
@@ -249,9 +250,9 @@ TRANSLATION:
         )
 
 
-# ==============================
+# ==================================
 # VOICE GENERATION
-# ==============================
+# ==================================
 
 @app.post("/api/voice/generate")
 def generate_voice(request: VoiceRequest):
@@ -265,10 +266,11 @@ def generate_voice(request: VoiceRequest):
     if len(request.text) > 5000:
         raise HTTPException(
             status_code=400,
-            detail="Text too long. Maximum 5000 characters."
+            detail="Text too long"
         )
 
     try:
+
         client = get_client()
 
         response = client.models.generate_content(
@@ -287,14 +289,19 @@ def generate_voice(request: VoiceRequest):
         )
 
         audio_data = None
+        audio_mime_type = None
 
         for candidate in response.candidates or []:
+
             if not candidate.content:
                 continue
 
             for part in candidate.content.parts or []:
+
                 if part.inline_data and part.inline_data.data:
+
                     audio_data = part.inline_data.data
+                    audio_mime_type = part.inline_data.mime_type
                     break
 
             if audio_data:
@@ -303,18 +310,22 @@ def generate_voice(request: VoiceRequest):
         if not audio_data:
             raise HTTPException(
                 status_code=502,
-                detail="No audio generated"
+                detail="Gemini did not return audio"
             )
 
-        encoded_audio = base64.b64encode(
-            audio_data
-        ).decode("utf-8")
+        if isinstance(audio_data, str):
+            encoded_audio = audio_data
+        else:
+            encoded_audio = base64.b64encode(
+                audio_data
+            ).decode("utf-8")
 
         return {
             "success": True,
             "app": "Voice Setu",
             "audio_base64": encoded_audio,
             "audio_format": "wav",
+            "audio_mime_type": audio_mime_type or "audio/wav",
             "voice_name": request.voice_name,
             "engine": "Gemini AI"
         }
@@ -323,6 +334,7 @@ def generate_voice(request: VoiceRequest):
         raise
 
     except Exception as e:
+
         raise HTTPException(
             status_code=502,
             detail=f"Voice generation failed: {str(e)}"
