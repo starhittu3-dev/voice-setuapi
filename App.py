@@ -424,7 +424,8 @@ Text:
     except Exception as e:
         raise HTTPException(
             status_code=502,
-            detail=f"Voice generation failed: {str(e)}"
+            detail=f"Voice generation 
+failed: {str(e)}"
 
 # ==================================
 # VOICE GENERATION API
