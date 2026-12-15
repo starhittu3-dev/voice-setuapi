@@ -1,22 +1,23 @@
+
 import os
 import base64
 import mimetypes
 
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
 
 
 # ==================================
-# VOICE SETU API
+# VOICE SETU API V4.0
 # ==================================
 
 app = FastAPI(
     title="Voice Setu API",
-    description="AI Voice Translation API",
-    version="3.1.0"
+    description="Multilingual AI Voice Translation API",
+    version="4.0.0"
 )
 
 MODEL = "gemini-3.8-flash"
@@ -24,18 +25,61 @@ TTS_MODEL = "gemini-3.8-flash-tts"
 
 
 # ==================================
+# SUPPORTED LANGUAGES
+# ==================================
+
+LANGUAGES = {
+    "hi": "Hindi",
+    "en": "English",
+    "ko": "Korean",
+    "ja": "Japanese",
+    "gu": "Gujarati",
+    "mr": "Marathi",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "bn": "Bengali",
+    "pa": "Punjabi",
+    "ne": "Nepali"
+}
+
+
+# ==================================
 # REQUEST MODELS
 # ==================================
 
 class TranslateRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=5000)
     source_language: str = "auto"
     target_language: str = "en"
 
 
 class VoiceRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=5000)
     voice_name: str = "Kore"
+    target_language: str = "en"
+
+
+# ==================================
+# LANGUAGE VALIDATION
+# ==================================
+
+def validate_language(language, allow_auto=False):
+
+    language = language.lower().strip()
+
+    if allow_auto and language == "auto":
+        return language
+
+    if language not in LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "Unsupported language",
+                "supported_languages": LANGUAGES
+            }
+        )
+
+    return language
 
 
 # ==================================
@@ -68,8 +112,9 @@ def home():
     return {
         "app": "Voice Setu",
         "status": "running",
+        "version": "4.0.0",
         "engine": "Gemini AI",
-        "version": "3.1.0"
+        "languages": len(LANGUAGES)
     }
 
 
@@ -81,8 +126,28 @@ def home():
 def health():
 
     return {
-        "status": "healthy",
-        "app": "Voice Setu"
+        "app": "Voice Setu",
+        "status": "healthy"
+    }
+
+
+# ==================================
+# LANGUAGE LIST
+# ==================================
+
+@app.get("/api/languages")
+def get_languages():
+
+    return {
+        "success": True,
+        "total_languages": len(LANGUAGES),
+        "languages": [
+            {
+                "code": code,
+                "name": name
+            }
+            for code, name in LANGUAGES.items()
+        ]
     }
 
 
@@ -99,23 +164,38 @@ def translate(request: TranslateRequest):
             detail="Text cannot be empty"
         )
 
-    if len(request.text) > 5000:
-        raise HTTPException(
-            status_code=400,
-            detail="Text too long"
-        )
+    source = validate_language(
+        request.source_language,
+        allow_auto=True
+    )
+
+    target = validate_language(
+        request.target_language
+    )
 
     try:
 
         client = get_client()
 
+        source_name = (
+            "Automatically detect"
+            if source == "auto"
+            else LANGUAGES[source]
+        )
+
+        target_name = LANGUAGES[target]
+
         prompt = f"""
-Translate this text accurately.
+Translate the following text accurately.
 
-Source language: {request.source_language}
-Target language: {request.target_language}
+Source language: {source_name}
+Target language: {target_name}
 
-Return only translated text.
+Rules:
+1. Preserve the original meaning.
+2. Use natural language.
+3. Do not add explanations.
+4. Return only translated text.
 
 Text:
 {request.text}
@@ -137,8 +217,8 @@ Text:
             "app": "Voice Setu",
             "original_text": request.text,
             "translated_text": response.text.strip(),
-            "source_language": request.source_language,
-            "target_language": request.target_language,
+            "source_language": source,
+            "target_language": target,
             "engine": "Gemini AI"
         }
 
@@ -169,6 +249,13 @@ async def translate_audio(
             detail="Audio file required"
         )
 
+    source = validate_language(
+        source_language,
+        allow_auto=True
+    )
+
+    target = validate_language(target_language)
+
     audio_data = await file.read()
 
     if not audio_data:
@@ -198,22 +285,32 @@ async def translate_audio(
             mime_type=mime_type
         )
 
+        source_name = (
+            "Automatically detect"
+            if source == "auto"
+            else LANGUAGES[source]
+        )
+
+        target_name = LANGUAGES[target]
+
         prompt = f"""
-Listen to the audio carefully.
+Listen to the supplied audio carefully.
 
-Transcribe the spoken words first.
-Then translate them.
+First identify the spoken words.
+Then translate the speech.
 
-Source language: {source_language}
-Target language: {target_language}
+Source language: {source_name}
+Target language: {target_name}
 
-Return:
+Return in this format:
 
 TRANSCRIPT:
 Original spoken words
 
 TRANSLATION:
 Translated words
+
+Do not invent missing speech.
 """
 
         response = client.models.generate_content(
@@ -234,8 +331,8 @@ Translated words
             "success": True,
             "app": "Voice Setu",
             "filename": file.filename,
-            "source_language": source_language,
-            "target_language": target_language,
+            "source_language": source,
+            "target_language": target,
             "transcription": response.text.strip(),
             "engine": "Gemini AI"
         }
@@ -251,97 +348,7 @@ Translated words
 
 
 # ==================================
-# VOICE GENERATION
-# ==================================
-
-@app.post("/api/voice/generate")
-def generate_voice(request: VoiceRequest):
-
-    if not request.text.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Text cannot be empty"
-        )
-
-    if len(request.text) > 5000:
-        raise HTTPException(
-            status_code=400,
-            detail="Text too long"
-        )
-
-    try:
-
-        client = get_client()
-
-        response = client.models.generate_content(
-            model=TTS_MODEL,
-            contents=request.text,
-            config=types.GenerateContentConfig(
-                response_modalities=["AUDIO"],
-                speech_config=types.SpeechConfig(
-                    voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                            voice_name=request.voice_name
-                        )
-                    )
-                )
-            )
-        )
-
-        audio_data = None
-        audio_mime_type = None
-
-        for candidate in response.candidates or []:
-
-            if not candidate.content:
-                continue
-
-            for part in candidate.content.parts or []:
-
-                if part.inline_data and part.inline_data.data:
-
-                    audio_data = part.inline_data.data
-                    audio_mime_type = part.inline_data.mime_type
-                    break
-
-            if audio_data:
-                break
-
-        if not audio_data:
-            raise HTTPException(
-                status_code=502,
-                detail="Gemini did not return audio"
-            )
-
-        if isinstance(audio_data, str):
-            encoded_audio = audio_data
-        else:
-            encoded_audio = base64.b64encode(
-                audio_data
-            ).decode("utf-8")
-
-        return {
-            "success": True,
-            "app": "Voice Setu",
-            "audio_base64": encoded_audio,
-            "audio_format": "wav",
-            "audio_mime_type": audio_mime_type or "audio/wav",
-            "voice_name": request.voice_name,
-            "engine": "Gemini AI"
-        }
-
-    except HTTPException:
-        raise
-
-    except Exception as e:
-
-        raise HTTPException(
-            status_code=502,
-            detail=f"Voice generation failed: {str(e)}"
-        )
-        
-# ==================================
-# AUDIO PLAY AND DOWNLOAD
+# VOICE GENERATION ENGINE
 # ==================================
 
 def create_voice_audio(request: VoiceRequest):
@@ -352,12 +359,28 @@ def create_voice_audio(request: VoiceRequest):
             detail="Text cannot be empty"
         )
 
+    target = validate_language(
+        request.target_language
+    )
+
     try:
+
         client = get_client()
+
+        language_name = LANGUAGES[target]
+
+        prompt = f"""
+Speak the following text in {language_name}.
+Pronounce the words naturally and clearly.
+Do not translate or change the supplied text.
+
+Text:
+{request.text}
+"""
 
         response = client.models.generate_content(
             model=TTS_MODEL,
-            contents=request.text,
+            contents=prompt,
             config=types.GenerateContentConfig(
                 response_modalities=["AUDIO"],
                 speech_config=types.SpeechConfig(
@@ -385,7 +408,8 @@ def create_voice_audio(request: VoiceRequest):
                         audio_data = base64.b64decode(audio_data)
 
                     mime_type = (
-                        part.inline_data.mime_type or "audio/wav"
+                        part.inline_data.mime_type
+                        or "audio/wav"
                     )
 
                     return audio_data, mime_type
@@ -401,8 +425,30 @@ def create_voice_audio(request: VoiceRequest):
     except Exception as e:
         raise HTTPException(
             status_code=502,
-            detail=f"Audio generation failed: {str(e)}"
+            detail=f"Voice generation failed: {str(e)}"
         )
+
+
+# ==================================
+# VOICE GENERATION API
+# ==================================
+
+@app.post("/api/voice/generate")
+def generate_voice(request: VoiceRequest):
+
+    audio_data, mime_type = create_voice_audio(request)
+
+    return {
+        "success": True,
+        "app": "Voice Setu",
+        "audio_base64": base64.b64encode(
+            audio_data
+        ).decode("utf-8"),
+        "audio_mime_type": mime_type,
+        "voice_name": request.voice_name,
+        "target_language": request.target_language,
+        "engine": "Gemini AI"
+    }
 
 
 # ==================================
@@ -418,7 +464,7 @@ def play_voice(request: VoiceRequest):
         content=audio_data,
         media_type=mime_type,
         headers={
-            "Content-Disposition": "inline; filename=voice_setu.wav",
+            "Content-Disposition": "inline; filename=voice_setu_audio",
             "Cache-Control": "no-store"
         }
     )
@@ -437,7 +483,7 @@ def download_voice(request: VoiceRequest):
         content=audio_data,
         media_type=mime_type,
         headers={
-            "Content-Disposition": "attachment; filename=voice_setu.wav",
+            "Content-Disposition": "attachment; filename=voice_setu_audio",
             "Cache-Control": "no-store"
         }
     )
