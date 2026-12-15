@@ -340,3 +340,105 @@ def generate_voice(request: VoiceRequest):
             detail=f"Voice generation failed: {str(e)}"
         )
         
+# ==================================
+# AUDIO PLAY AND DOWNLOAD
+# ==================================
+
+def create_voice_audio(request: VoiceRequest):
+
+    if not request.text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Text cannot be empty"
+        )
+
+    try:
+        client = get_client()
+
+        response = client.models.generate_content(
+            model=TTS_MODEL,
+            contents=request.text,
+            config=types.GenerateContentConfig(
+                response_modalities=["AUDIO"],
+                speech_config=types.SpeechConfig(
+                    voice_config=types.VoiceConfig(
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                            voice_name=request.voice_name
+                        )
+                    )
+                )
+            )
+        )
+
+        for candidate in response.candidates or []:
+
+            if not candidate.content:
+                continue
+
+            for part in candidate.content.parts or []:
+
+                if part.inline_data and part.inline_data.data:
+
+                    audio_data = part.inline_data.data
+
+                    if isinstance(audio_data, str):
+                        audio_data = base64.b64decode(audio_data)
+
+                    mime_type = (
+                        part.inline_data.mime_type or "audio/wav"
+                    )
+
+                    return audio_data, mime_type
+
+        raise HTTPException(
+            status_code=502,
+            detail="No audio generated"
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Audio generation failed: {str(e)}"
+        )
+
+
+# ==================================
+# PLAY AUDIO
+# ==================================
+
+@app.post("/api/voice/play")
+def play_voice(request: VoiceRequest):
+
+    audio_data, mime_type = create_voice_audio(request)
+
+    return Response(
+        content=audio_data,
+        media_type=mime_type,
+        headers={
+            "Content-Disposition": "inline; filename=voice_setu.wav",
+            "Cache-Control": "no-store"
+        }
+    )
+
+
+# ==================================
+# DOWNLOAD AUDIO
+# ==================================
+
+@app.post("/api/voice/download")
+def download_voice(request: VoiceRequest):
+
+    audio_data, mime_type = create_voice_audio(request)
+
+    return Response(
+        content=audio_data,
+        media_type=mime_type,
+        headers={
+            "Content-Disposition": "attachment; filename=voice_setu.wav",
+            "Cache-Control": "no-store"
+        }
+    )
+    
