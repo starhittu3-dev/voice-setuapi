@@ -420,12 +420,14 @@ Text:
             status_code=502,
             detail="No audio generated"
         )
-        
+           
+     
     except Exception as e:
         raise HTTPException(
-            status_code=502,
-            detail=f"Voice generation 
-failed: {str(e)}"
+             status_code=502,
+             detail=f"Voice generation 
+ failed: {str(e)}"
+         )
 
 # ==================================
 # VOICE GENERATION API
