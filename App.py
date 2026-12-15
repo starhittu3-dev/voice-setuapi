@@ -2,7 +2,8 @@
 import os
 import base64
 import mimetypes
-
+import io
+import wave
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -351,6 +352,7 @@ Do not invent missing speech.
 # VOICE GENERATION ENGINE
 # ==================================
 
+
 def create_voice_audio(request: VoiceRequest):
 
     if not request.text.strip():
@@ -359,20 +361,14 @@ def create_voice_audio(request: VoiceRequest):
             detail="Text cannot be empty"
         )
 
-    target = validate_language(
-        request.target_language
-    )
+    target = validate_language(request.target_language)
 
     try:
-
         client = get_client()
 
-        language_name = LANGUAGES[target]
-
         prompt = f"""
-Speak the following text in {language_name}.
-Pronounce the words naturally and clearly.
-Do not translate or change the supplied text.
+Speak the following text in {LANGUAGES[target]}.
+Speak naturally and clearly.
 
 Text:
 {request.text}
@@ -394,12 +390,10 @@ Text:
         )
 
         for candidate in response.candidates or []:
-
             if not candidate.content:
                 continue
 
             for part in candidate.content.parts or []:
-
                 if part.inline_data and part.inline_data.data:
 
                     audio_data = part.inline_data.data
@@ -407,25 +401,31 @@ Text:
                     if isinstance(audio_data, str):
                         audio_data = base64.b64decode(audio_data)
 
-                    mime_type = (
-                        part.inline_data.mime_type
-                        or "audio/wav"
-                    )
+                    audio_data = bytes(audio_data)
 
-                    return audio_data, mime_type
+                    if audio_data[:4] == b"RIFF":
+                        return audio_data, "audio/wav"
+
+                    output = io.BytesIO()
+
+                    with wave.open(output, "wb") as wav:
+                        wav.setnchannels(1)
+                        wav.setsampwidth(2)
+                        wav.setframerate(24000)
+                        wav.writeframes(audio_data)
+
+                    return output.getvalue(), "audio/wav"
 
         raise HTTPException(
             status_code=502,
             detail="No audio generated"
         )
-
-    except HTTPException:
-        raise
-
+        
     except Exception as e:
         raise HTTPException(
             status_code=502,
-            detail=f"Voice generation failed: {str(e)}"
+            detail=f"Voice generation
+failed: {str(e)}"
         )
 
 
